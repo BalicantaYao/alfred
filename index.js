@@ -25,6 +25,7 @@ import {
   maybeForwardToAssistant,
   warmBotUserId,
 } from "./assistant.js";
+import { describeDiscordConfig, startDiscordBots } from "./discordBot.js";
 
 // DATABASE_URL 有設但連不上時直接讓程序失敗,交給 Railway restart,
 // 避免默默 fallback 到 ephemeral 檔案系統造成資料無聲流失
@@ -45,6 +46,8 @@ if (assistantWebhookUrl()) {
 } else {
   console.log("ASSISTANT_WEBHOOK_URL 未設定,助理轉發已關閉");
 }
+
+console.log(describeDiscordConfig());
 
 const client = new line.messagingApi.MessagingApiClient({
   channelAccessToken: process.env.LINE_CHANNEL_ACCESS_TOKEN,
@@ -165,6 +168,10 @@ function isMainModule() {
 
 if (isMainModule()) {
   void warmBotUserId(client);
+  // 登入失敗在 startDiscordBots 裡吃掉。不要 await,避免拖住 LINE 的 listen。
+  void startDiscordBots().catch((err) => {
+    console.error(`discord start failed name=${err?.name || "Error"}`);
+  });
   const port = process.env.PORT || 3000;
   const server = app.listen(port, () => {
     const bound = server.address();

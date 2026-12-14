@@ -1,7 +1,7 @@
 {
   "name": "alfred-line-bot",
   "version": "1.0.0",
-  "description": "LINE Messaging API bot, ready to deploy on Railway",
+  "description": "LINE and optional Discord bot, ready to deploy on Railway",
   "main": "index.js",
   "type": "module",
   "engines": {
@@ -10,12 +10,13 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "test": "node scripts/verify-notify.js && node scripts/verify-assistant.js && node scripts/verify-db.js"
+    "test": "node scripts/verify-notify.js && node scripts/verify-assistant.js && node scripts/verify-discord.js && node scripts/verify-db.js"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.112.3",
     "@google/genai": "^2.12.0",
     "@line/bot-sdk": "^9.5.0",
+    "discord.js": "^14.28.1",
     "express": "^4.21.0",
     "pg": "^8.22.0"
   }
