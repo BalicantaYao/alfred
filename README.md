@@ -1,6 +1,6 @@
-# Alfred — LINE Bot
+# Alfred — LINE / Discord Bot
 
-一個串接 LINE Messaging API 的 Bot,使用 Node.js + Express + LINE 官方 SDK,可直接部署到 [Railway](https://railway.app/)。
+一個串接 LINE Messaging API 的 Bot,使用 Node.js + Express + LINE 官方 SDK,可直接部署到 [Railway](https://railway.app/)。也可以在同一個程序裡登入多個 Discord Bot,把行程頻道的點名轉給外部助理。沒設定 Discord 時,行為與只有 LINE 時相同。
 
 ## 功能
 
@@ -8,6 +8,7 @@
 - 🛒 **購物清單**:在聊天中管理待買事項,可依購買地點(蝦皮、家樂福⋯)分組
 - 🔔 **提醒轉發**:外部助理 `POST /notify`,Alfred 把同一段文字推到主人的 LINE 聊天
 - 🧠 **問助理**:群組裡點名 Alfred,或主人一對一傳來的非指令訊息,轉給外部助理;助理再用 `/notify` 把答案推回來
+- 🧳 **Discord 行程助理**:每個行程一個 Discord Bot(例如 @仙台)。頻道裡點名那個 Bot,才把這則訊息和最近的對話轉給該行程的助理;助理再用 `/notify` 回同一個頻道。沒點名不轉發、也不回覆
 - 群組裡沒被點名、也不是指令的訊息不回覆,避免洗版
 - `GET /` 健康檢查端點
 
@@ -205,6 +206,198 @@ Push 會計入 LINE 官方帳號的訊息則數。回覆「我的ID」這類指�
 5. 標記事件若沒有 `isSelf`,把 Bot 的使用者 ID 設成 `LINE_BOT_USER_ID`。沒設也能靠開頭的 `alfred` / `@alfred`。程序啟動後會試一次 `getBotInfo`,成功的話就不用設這個變數。
 6. 重新部署。群組裡點名 Alfred,或主人直接傳一對一,應先看到確認句,再看到助理經 `/notify` 推回的答案。
 
+## Discord 行程助理
+
+主人夫妻在 Discord 頻道裡規劃旅行。每一趟旅行有自己的外部助理(例如現在的「2027 仙台」,之後的冰島),也有自己的 Discord Bot 帳號(頻道裡看到的是 @仙台,不是同一隻 Bot)。Alfred 一個程序同時登入這些 Bot:有人在頻道裡**真的 @ 到那隻 Bot** 時,Alfred 把這則訊息和最近的對話 POST 到該行程的 webhook;助理想好之後,用下面的 `POST /notify` 把答案送回同一個頻道,由那隻 Bot 發出。
+
+沒有 @ 到那隻 Bot 時,不轉發、也不回覆。`@everyone`、`@here`、只是回覆時釘到 Bot(訊息正文裡沒有 `<@Bot的ID>`)、以及其他 Bot(含自己)的訊息都忽略。
+
+Discord 走 Gateway(discord.js),不用公開的 Interactions Endpoint。Railway 上沿用現在的網域給 LINE webhook 和 `POST /notify` 即可,不必為 Discord 另開 port。某個 Bot 登入失敗只記 log,不會讓程序退出,LINE 也不受影響。沒有 `DISCORD_BOTS` 時不會連 Discord。
+
+**Message Content Intent 一定要開。** 這是特權意圖,不在邀請網址的權限裡。沒開的話,歷史訊息的 `content` 會是空的,助理看不到前面的對話。Bot 被點名的那一則,Discord 有時仍會給內容;其他則不行。
+
+### 建立 Discord Bot
+
+每一趟旅行做一次(仙台、冰島各一個應用程式):
+
+1. 到 [Discord Developer Portal](https://discord.com/developers/applications) → **New Application**。名稱會變成頻道裡的 @ 名稱,例如 `仙台`。
+2. 打開 **Bot**:
+   - **Reset Token**,複製 token。這就是 JSON 裡的 `token`。只會顯示一次,不要寫進程式或 git。
+   - **Privileged Gateway Intents** 打開 **Message Content Intent**,儲存。
+   - 建議關掉 **Public Bot**,避免別人把這隻 Bot 邀進別的伺服器。
+3. 用下面的網址邀請進家庭伺服器。把 `應用程式ID` 換成 **General Information** 的 Application ID:
+
+   ```text
+   https://discord.com/oauth2/authorize?client_id=應用程式ID&permissions=274877975616&scope=bot
+   ```
+
+   這個數字是下面五個權限加總。也可以在 **OAuth2 → URL Generator** 勾選 scope `bot` 和同樣的權限:
+
+   | 權限 | 用途 |
+   |------|------|
+   | View Channels | 看得到頻道 |
+   | Send Messages | 把助理的答案送進頻道 |
+   | Read Message History | 點名時抓最近的對話 |
+   | Add Reactions | 收到 webhook 的 2xx 之後在原訊息加上 👀 |
+   | Send Messages in Threads | 討論串裡點名時,答案回到該討論串 |
+
+4. 使用者設定打開 **進階 → 開發者模式**。在頻道上按右鍵 **複製頻道 ID**,需要限制發言者時也複製使用者 ID。
+5. 把 Bot 拉進要規劃行程的頻道(以及會用到的討論串;私人討論串要另外把 Bot 加進去)。
+
+### Railway 環境變數
+
+在 Bot 服務的 **Variables** 設 `DISCORD_BOTS`,值是一行 JSON 陣列。新增行程只加一筆,然後重新部署,不用改程式。
+
+```json
+[
+  {
+    "name": "sendai",
+    "token": "仙台那隻 Bot 的 token",
+    "webhookUrl": "https://assistant.example/sendai",
+    "webhookAuth": "Bearer whsec_xxx",
+    "allowedChannelIds": ["123456789012345678"],
+    "allowedUserIds": ["234567890123456789"]
+  }
+]
+```
+
+| 欄位 | 說明 |
+|------|------|
+| `name` | Alfred 裡的代號,1–32 字,可含中文、英文、數字、`_`、`-`。`/notify` 的 `bot` 填這個。大小寫不分。頻道裡點名的是 Discord 的 Bot 帳號,不是這個字串 |
+| `token` | Developer Portal 的 Bot token |
+| `webhookUrl` | 該行程助理的 HTTPS webhook。`http://`、或網址裡帶帳號密碼,這一筆會被略過 |
+| `webhookAuth` | 選填。轉發時 `Authorization` 標頭的完整值,原樣送出,不會再加一層 Bearer。沒設就省略該標頭 |
+| `allowedChannelIds` | 選填。省略表示不限制頻道。有設時,只有這些頻道(或父頻道在清單裡的討論串)的點名會轉發,`/notify` 也只能送到這些地方。空陣列表示全部拒絕 |
+| `allowedUserIds` | 選填。省略表示不限制發言者。空陣列表示全部拒絕 |
+
+同一陣列裡可以放多筆。某一筆格式不對會略過那一筆,其他筆和 LINE 照常。log 只記略過原因和合法的 `name`,不記 token、授權標頭或網址裡的帳密。
+
+其他選填變數(沒設就用預設):
+
+| 變數 | 預設 | 說明 |
+|------|------|------|
+| `DISCORD_HISTORY_LIMIT` | `100` | 點名時附上的歷史則數,範圍 1–100(Discord 單次上限) |
+| `DISCORD_WEBHOOK_TIMEOUT_MS` | `5000` | webhook 逾時毫秒,範圍 100–20000 |
+| `DISCORD_ACK` | 開 | 設成 `false` / `off` / `0` / `no` 就不要成功時的反應和短句 |
+| `DISCORD_ACK_EMOJI` | `👀` | 成功時加在原訊息上的反應。設成 `false` 就不要反應 |
+| `DISCORD_ACK_TEXT` | 不送 | 成功時另外送到頻道的短句。沒設就只加反應 |
+| `DISCORD_ERROR_TEXT` | `助理暫時連不上，請稍後再試` | webhook 失敗或逾時時送到頻道的短句 |
+
+`POST /notify` 仍用既有的 `NOTIFY_TOKEN`。助理要回 Discord 時,這個變數也得設。
+
+### 轉發的 JSON
+
+`Authorization` 的規則和 LINE 問助理相同:環境變數(這裡是該 Bot 的 `webhookAuth`)全文就是標頭的值。
+
+助理應盡快回 **2xx**,不要等模型跑完。Alfred 先抓歷史(抓失敗或超過 5 秒就改帶空的 `history`,仍會轉發),再 POST。等到 2xx 才在原訊息加上 👀(可用上面的變數改掉或關掉)。逾時、連線失敗或非 2xx 則在同一個頻道送 `DISCORD_ERROR_TEXT`,不加反應,程序不會因此崩潰。真正的答案之後由助理呼叫 `/notify` 送回。
+
+討論串裡點名時,`replyTo` 是討論串 ID,歷史來自該討論串。若開頭那則沒落在最近 N 則裡,會再補在歷史最前面。歷史不含觸發點名的這則;這則的文字在 `text` / `rawText`,附件在 `attachments`。
+
+```json
+{
+  "text": "第一天先排松島",
+  "rawText": "<@123456789012345678> 第一天先排松島",
+  "sourceType": "channel",
+  "userId": "555555555555555555",
+  "groupId": null,
+  "roomId": null,
+  "replyTo": "111111111111111111",
+  "messageId": "900000000000000099",
+  "timestamp": 1760598000000,
+  "displayName": "小明",
+  "platform": "discord",
+  "bot": "sendai",
+  "channelId": "111111111111111111",
+  "guildId": "999999999999999999",
+  "threadId": null,
+  "attachments": ["https://cdn.discordapp.com/attachments/....png"],
+  "history": [
+    {
+      "displayName": "太太",
+      "isBot": false,
+      "content": "想看松島",
+      "timestamp": 1760597000000,
+      "attachments": []
+    }
+  ]
+}
+```
+
+| 欄位 | 說明 |
+|------|------|
+| `text` | 拿掉這隻 Bot 的 `<@id>` / `<@!id>` 之後的文字。其他人的提及會留著 |
+| `rawText` | Discord 原文 |
+| `sourceType` | `channel` 或 `thread` |
+| `userId` | 發言者的 Discord ID |
+| `groupId` / `roomId` | 固定 `null`(這兩個是 LINE 的欄位,Discord 不使用) |
+| `replyTo` | 答案要送回的 ID。一般頻道是頻道 ID;在討論串裡是討論串 ID。助理把它填進 `/notify` 的 `to` |
+| `messageId` | 這則點名訊息的 ID |
+| `timestamp` | 毫秒 |
+| `displayName` | 伺服器暱稱,否則全域顯示名稱,否則使用者名稱 |
+| `platform` | 固定 `"discord"` |
+| `bot` | `DISCORD_BOTS` 裡的 `name` |
+| `channelId` | 頻道 ID。在討論串裡是父頻道 ID |
+| `guildId` | 伺服器 ID。沒有時是 `null` |
+| `threadId` | 討論串 ID。不在討論串裡是 `null` |
+| `attachments` | 這則訊息的 https 附件網址 |
+| `history` | 由舊到新。每則有 `displayName`、`isBot`、`content`、`timestamp`、`attachments`(https 網址)。含其他 Bot 以前說過的話,方便助理接上下文 |
+
+伺服器 log 只記轉發成敗、Bot 名稱、頻道 ID、`replyTo`、歷史則數、HTTP 狀態與錯誤名稱,不記 token、授權標頭,也不記訊息內文或附件網址。
+
+### 助理怎麼回覆
+
+同一個 `POST /notify`、同一組 `Authorization: Bearer $NOTIFY_TOKEN`。沒有 `platform`、或 `platform` 是 `line` 時,行為與原本的 LINE 推送相同(含 Markdown 轉純文字)。`platform` 是 `discord` 時改由指定的 Bot 送到 Discord, **保留 Markdown**(Discord 會渲染;LINE 那條路徑仍會轉成純文字)。
+
+```bash
+curl -sS -X POST "$ALFRED_URL/notify" \
+  -H "Authorization: Bearer $NOTIFY_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"platform":"discord","bot":"sendai","to":"<payload.replyTo>","text":"**第一天**先去松島","idempotencyKey":"123e4567-e89b-12d3-a456-426614174000"}'
+```
+
+成功時:
+
+```json
+{
+  "ok": true,
+  "platform": "discord",
+  "bot": "sendai",
+  "to": "111111111111111111",
+  "messageCount": 1,
+  "retryKey": "123e4567-e89b-12d3-a456-426614174000"
+}
+```
+
+| 欄位 | 說明 |
+|------|------|
+| `platform` | 必須是 `discord` |
+| `bot` | `DISCORD_BOTS` 的 `name` |
+| `to` | 頻道或討論串 ID,用轉發 JSON 的 `replyTo`。必須是該 Bot 看得到、且在允許清單裡的地方(討論串的父頻道在清單裡也行) |
+| `text` | 要送的文字,保留 Markdown。單則上限 2000 字,較長會依段落切開,並標 `（1/2）`。最多 10 則,再長整批拒絕,不會只送前面一段 |
+| `idempotencyKey` | 選填。UUID。也接受 header `Idempotency-Key`(body 優先)。Alfred 在這個程序的記憶體裡記 24 小時:同一組 key 已經送成功就不再送,回應多一個 `"duplicate": true`。送出失敗不記,可以用同一組 key 再試。程序重啟後這份記憶會清空;請維持單一副本 |
+
+送出時會關掉 Discord 的 mention 解析,避免內文裡的 `@` 真的釘到人。
+
+| HTTP | `error` | 說明 |
+|------|---------|------|
+| 200 |  | 已送到 Discord。重試命中時另有 `duplicate: true` |
+| 401 | `unauthorized` | 與 LINE 相同,Bearer 不對 |
+| 503 | `notify_disabled` | 沒設定 `NOTIFY_TOKEN` |
+| 503 | `discord_disabled` | 沒有可用的 Discord Bot |
+| 503 | `discord_unavailable` | 這隻 Bot 還沒登入成功 |
+| 400 | `invalid_platform` | `platform` 不是 `line` 或 `discord` |
+| 400 | `bot_required` / `unknown_bot` | 沒寫 `bot`,或沒有這個代號 |
+| 400 | `invalid_target` | `to` 不是 Discord 的頻道 ID |
+| 400 | `text_required` / `text_too_long` / `invalid_idempotency_key` | 與 LINE 相同的驗證。`text_too_long` 的 `maxChars` 是 Discord 的上限 |
+| 403 | `channel_not_allowed` | Bot 不在那個頻道,或不在允許清單裡 |
+| 502 | `discord_send_failed` | Discord 拒絕或暫時失敗。`status` 是 Discord 回的 HTTP 狀態 |
+
+### 再加一趟旅行
+
+1. 在 Developer Portal 再建一個應用程式(例如 `冰島`),打開 Message Content Intent,用上面的網址邀進同一個伺服器。
+2. 在 `DISCORD_BOTS` 加一筆,`name` 用新代號(例如 `iceland`),`webhookUrl` 指到那一趟的助理。
+3. 重新部署。頻道裡 @冰島 只會打到冰島的 webhook;@仙台 仍打到仙台。
+
 ## 事前準備:建立 LINE Channel
 
 1. 到 [LINE Developers Console](https://developers.line.biz/console/) 登入
@@ -234,6 +427,7 @@ Push 會計入 LINE 官方帳號的訊息則數。回覆「我的ID」這類指�
    | `ASSISTANT_ACK` | (選填)設 `false` 關掉成功時的確認句 |
    | `ASSISTANT_ACK_TEXT` | (選填)確認句,預設 `收到，我想一下 🤔` |
    | `LINE_BOT_USER_ID` | (選填)Bot 的使用者 ID,標記沒有 `isSelf` 時用來辨認 |
+   | `DISCORD_BOTS` | (要用 Discord 行程助理時)一行 JSON 陣列,見「Discord 行程助理」。沒設則完全不連 Discord |
 
 3. 部署完成後,到 **Settings → Networking → Generate Domain** 產生公開網址,例如 `https://alfred-production.up.railway.app`
 4. 回到 LINE Developers Console 的「Messaging API」分頁:
@@ -254,13 +448,15 @@ Push 會計入 LINE 官方帳號的訊息則數。回覆「我的ID」這類指�
 
 要啟用問助理的話,再設 `ASSISTANT_WEBHOOK_URL`(https)和 `ASSISTANT_WEBHOOK_AUTH`,部署後在群組點名 Bot 測一次。助理那側用 payload 的 `replyTo` 當 `/notify` 的 `to`。細節在上面的「問助理」。
 
+要啟用 Discord 行程助理的話,依「Discord 行程助理」建好 Bot、打開 Message Content Intent、邀請進伺服器,再設 `DISCORD_BOTS` 後重新部署。在頻道 @ 那隻 Bot,應看到 👀,助理再用 `platform: "discord"` 呼叫 `/notify`。
+
 ## 本機開發
 
 ```bash
 npm install
 cp .env.example .env   # 填入你的 LINE 憑證
 npm run dev
-npm test               # 轉發端點、問助理(假的 fetch / LINE)與購物清單儲存層
+npm test               # 轉發端點、問助理、Discord(假的 client / fetch)與購物清單儲存層
 ```
 
 本機測試 Webhook 需要公開網址,可以用 [ngrok](https://ngrok.com/):
@@ -275,15 +471,17 @@ ngrok http 3000
 
 ```
 ├── index.js          # Express server + LINE webhook 處理
-├── notify.js         # POST /notify、轉發指令、長文拆則
+├── notify.js         # POST /notify、轉發指令、長文拆則(LINE 與 Discord)
 ├── assistant.js      # 點名 / 主人一對一轉給外部助理
+├── discordBot.js     # Discord 多 Bot:點名轉發、歷史訊息、/notify 回帖
 ├── shoppingList.js   # 購物清單指令解析
 ├── storage.js        # 儲存層:PostgreSQL(DATABASE_URL)或本機 JSON 檔 fallback
 ├── llmParser.js      # LLM 自由格式意圖解析(選用,支援 Claude / Gemini)
 ├── scripts/
 │   ├── verify-db.js         # 購物清單儲存層驗證
 │   ├── verify-notify.js     # 轉發端點驗證(假的 LINE client)
-│   └── verify-assistant.js  # 問助理驗證(假的 fetch / LINE)
+│   ├── verify-assistant.js  # 問助理驗證(假的 fetch / LINE)
+│   └── verify-discord.js    # Discord 驗證(假的 client / fetch)
 ├── package.json
 ├── railway.json      # Railway 部署設定
 ├── .env.example      # 環境變數範本

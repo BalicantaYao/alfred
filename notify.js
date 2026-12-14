@@ -5,6 +5,7 @@ import {
   getNotifyTarget,
   setNotifyTarget,
 } from "./storage.js";
+import { handleDiscordNotify } from "./discordBot.js";
 
 // 外部助理把提醒轉進 LINE。
 // POST /notify 需要 Authorization: Bearer <NOTIFY_TOKEN>。
@@ -80,6 +81,17 @@ export function notifyAuthMiddleware(req, res, next) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// 沒帶 platform、或 platform 是 line,走原來的 LINE push。discord 才改走 Discord。
+function readPlatform(body) {
+  if (!Object.prototype.hasOwnProperty.call(body, "platform") || body.platform == null) {
+    return { platform: "line" };
+  }
+  if (typeof body.platform !== "string") return { error: "invalid_platform" };
+  const value = body.platform.trim().toLowerCase();
+  if (value === "line" || value === "discord") return { platform: value };
+  return { error: "invalid_platform" };
 }
 
 function isJsonRequest(req) {
@@ -257,6 +269,16 @@ export async function notifyHandler(req, res, { pushMessage }) {
   }
   if (!isPlainObject(req.body)) {
     res.status(400).json({ ok: false, error: "invalid_body" });
+    return;
+  }
+
+  const platform = readPlatform(req.body);
+  if (platform.error) {
+    res.status(400).json({ ok: false, error: platform.error });
+    return;
+  }
+  if (platform.platform === "discord") {
+    await handleDiscordNotify(req, res);
     return;
   }
 
